@@ -1,0 +1,1310 @@
+{
+  "name": "hydrateBot 💧",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "id": "be561eb4-092f-4432-a485-de16205cdc0b",
+      "name": "Day Start 8 AM"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// --- shared hydration helpers (same block in Build Message and Build Tap Reply) ---\nconst GOAL_OZ = 120;\nconst MUG_OZ = 24;\nconst LAST_PROMPT_MIN = 18 * 60 + 30; // latest a mug prompt can go out, so it is drunk before the 7 PM cutoff\nconst MIN_GAP = 45;                    // never prompt sooner than 45 min after the last log\nconst DEFAULT_GAP = { 1: 120, 2: 150, 3: 180, 4: 150 }; // minutes after logging mug N, when there is room\nconst ICONS = { full: '✅', half: '🌓', bottle: '🍶', skip: '✖️', snoozed: '⏰', unanswered: '⬜' };\nconst ml = function (oz) { return Math.round((oz * 29.5735) / 5) * 5; };\nconst fmtOz = function (oz) { return (Math.round(oz * 10) / 10) + 'oz / ' + ml(oz) + 'ml'; };\nconst clockOfMin = function (m) { const h = Math.floor(m / 60), mm = m % 60; return (h % 12 === 0 ? 12 : h % 12) + ':' + String(mm).padStart(2, '0') + ' ' + (h < 12 ? 'AM' : 'PM'); };\nconst fmtGap = function (m) { const h = Math.floor(m / 60), mm = Math.round(m % 60); return h ? (h + 'h' + (mm ? ' ' + mm + 'min' : '')) : (mm + 'min'); };\n\n// Los Angeles date and minutes since midnight for an instant.\nfunction laNow(d) {\n  const p = new Intl.DateTimeFormat('en-US', {\n    timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',\n    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'\n  }).formatToParts(d || new Date()).reduce(function (a, x) { a[x.type] = x.value; return a; }, {});\n  return { date: p.year + '-' + p.month + '-' + p.day, min: (parseInt(p.hour, 10) % 24) * 60 + parseInt(p.minute, 10) };\n}\n\n// Gap before the next mug if mug `slot` is logged at minute `nowMin`, or null if no mug fits before the cutoff.\nfunction gapAfter(slot, nowMin) {\n  if (slot >= 5) return null;\n  const room = LAST_PROMPT_MIN - nowMin;\n  if (room < 15) return null;\n  const even = room / (5 - slot);\n  return Math.min(room, Math.max(MIN_GAP, Math.min(DEFAULT_GAP[slot], even)));\n}\n\n// Latest row per slot for one date. Empty items (no id) are ignored.\nfunction dayRows(items, date) {\n  const byKey = {};\n  items.forEach(function (it) {\n    const r = it.json || {};\n    if (r.id === undefined || r.id === null || r.log_date !== date) return;\n    if (!byKey[r.log_key] || Number(r.id) > Number(byKey[r.log_key].id)) byKey[r.log_key] = r;\n  });\n  return byKey;\n}\n\nfunction totalOz(byKey) {\n  return Object.keys(byKey).reduce(function (s, k) { return s + (Number(byKey[k].oz) || 0); }, 0);\n}\n\nfunction progressBlock(total, byKey, date, currentSlot) {\n  const pct = Math.round((total / GOAL_OZ) * 100);\n  const filled = Math.max(0, Math.min(10, Math.round(pct / 10)));\n  const bar = '▰'.repeat(filled) + '▱'.repeat(10 - filled);\n  const strip = [1, 2, 3, 4, 5].map(function (n) {\n    const r = byKey[date + '|' + n];\n    if (n === currentSlot && (!r || r.answer === 'unanswered' || r.answer === 'snoozed')) return '💧';\n    return r ? (ICONS[r.answer] || '⬜') : '⬜';\n  }).join(' ');\n  return '📈 Today: <b>' + fmtOz(total) + '</b> of ' + fmtOz(GOAL_OZ) + '\\n' +\n    bar + ' ' + pct + '%' + (total >= GOAL_OZ ? ' 🏆' : '') + '\\n' +\n    'Mugs: ' + strip;\n}\n\nfunction callbackBase(date, slot) { return 'h2o|' + date + '|' + slot + '|'; }\n// --- end shared helpers ---\n\n// Builds the prompt for this mug with the real total so far, the pace, when the next one comes, and the buttons.\nconst ctx = $('Resolve Slot').first().json;\nconst date = ctx.log_date;\nconst slot = Number(ctx.slot);\nconst byKey = dayRows($input.all(), date);\nconst total = totalOz(byKey);\nconst now = laNow();\n\n// The 8 AM start (or a manual start) never restarts a day that is already under way.\nif (ctx.source === 'start' && Object.keys(byKey).length > 0) return [];\n\nconst POOLS = {\n  1: [\n    'First mug of the day. Add a pinch of sea salt before coffee. 🧂',\n    'Sea salt pinch in, drink it down. The morning sodium mug matters most. 🧂',\n    '24oz / 710ml with a pinch of sea salt. Before the coffee. 🧂',\n    'First mug of 5. Sea salt pinch, drink slow. Set the tone. 🧂',\n    'Pinch of sea salt. Sip it down before anything else hits your stomach. 🧂'\n  ],\n  2: [\n    \"Second mug. Steady sips, don't chug it. 💧\",\n    'Check your urine colour — pale straw is the target. 🟡',\n    'Refill and drink. Consistency is the whole protocol. 💧',\n    \"Don't skip this one. The gaps are where the protocol breaks. 🎯\"\n  ],\n  3: [\n    'Halfway mug. 24oz / 710ml, steady sips. 💧',\n    'Long stretch ahead — this one carries you. 💧',\n    'Water first when hunger shows up early. ⚡',\n    \"Sit down, drink it properly. Don't sip and forget. 💧\"\n  ],\n  4: [\n    'Prevents the late-day fog. ⚡',\n    \"The afternoon mug is the one most people skip. Don't. 💧\",\n    'This one keeps you sharp through the evening. 🧠',\n    'Late-day mug. Keep going. 📈'\n  ],\n  5: [\n    'Final mug of the day. Finish it before the 7 PM cutoff. 🛑',\n    'After this, fluids stop at 7 PM sharp. 🛑',\n    'Close the hydration day. Cutoff at 7 PM, no exceptions. 🛑',\n    'Drink this, then nothing until tomorrow. 🌙'\n  ]\n};\n\nconst referenceBlock = '\\n\\n📏 <b>Reference sizes:</b>\\n' +\n  '- Small glass: 8oz / 240ml\\n- Standard glass: 12oz / 355ml\\n- Pint glass: 16oz / 470ml\\n' +\n  '- Water bottle: 16.9oz / 500ml\\n- Large bottle: 20oz / 590ml\\n- <b>Your mug: 24oz / 710ml</b>\\n' +\n  '- Big bottle: 32oz / 950ml\\n- 1 liter: 33.8oz / 1000ml\\n- Gallon: 128oz / 3785ml';\n\nconst pool = POOLS[slot];\nif (!pool) throw new Error('No reminder text for mug ' + slot + '.');\nconst body = pool[Math.floor(Math.random() * pool.length)];\nconst drops = '💧'.repeat(slot);\nconst header = (ctx.source === 'snooze' ? '⏰ <b>Snooze over.</b>\\n' : '') +\n  drops + ' <b>Mug ' + slot + ' of 5</b> · ' + clockOfMin(now.min);\n\n// Is there room for another mug after this one before the cutoff?\nconst gap = gapAfter(slot, now.min);\nconst lastCall = gap === null;\n\nconst lines = [];\nif (total >= GOAL_OZ) {\n  lines.push('🏆 Goal already hit. Anything more is a bonus.');\n} else if (lastCall) {\n  const left = GOAL_OZ - total;\n  lines.push(slot < 5\n    ? '🛑 <b>Last mug before the 7 PM cutoff.</b> ' + (left > MUG_OZ ? 'You need <b>' + fmtOz(left) + '</b> to hit the goal.' : 'This gets you to the goal.')\n    : (left > MUG_OZ ? '⚠️ You need <b>' + fmtOz(left) + '</b> before the 7 PM cutoff to hit the goal.' : '🎯 This mug gets you to the goal.'));\n} else {\n  // How many mugs (this one included) still fit before the cutoff if each is logged right away?\n  let fits = 1, t = now.min, k = slot, g;\n  while (k < 5 && (g = gapAfter(k, t)) !== null) { t += g; k += 1; fits += 1; }\n  const left = GOAL_OZ - total;\n  const behind = (slot - 1) * MUG_OZ - total;\n  if (total + fits * MUG_OZ < GOAL_OZ) {\n    const extra = Math.ceil((left - fits * MUG_OZ) / fits);\n    lines.push('⚠️ <b>' + fmtOz(left) + '</b> to go and ' + fits + ' mug' + (fits === 1 ? '' : 's') + ' left before the 7 PM cutoff (this one included). Add about ' + extra + 'oz to ' + (fits === 1 ? 'it' : 'each') + '.');\n  } else if (slot > 1) {\n    lines.push(behind > 0 ? '⚠️ <b>' + fmtOz(behind) + ' behind.</b> Add it on top of this mug if you can.' : '🎯 On pace.');\n  }\n}\nif (!lastCall) lines.push('⏭ Mug ' + (slot + 1) + ' comes ' + fmtGap(gap) + ' after you log this one.');\n\nconst text = header + '\\n\\n🥤 ' + body + '\\n\\n' +\n  progressBlock(total, byKey, date, slot) +\n  (lines.length ? '\\n' + lines.join('\\n') : '') +\n  referenceBlock;\n\nconst cb = callbackBase(date, slot);\nreturn [{\n  json: {\n    message: text,\n    log_key: ctx.log_key,\n    log_date: date,\n    slot: slot,\n    total_oz: total,\n    b_full: cb + 'full',\n    b_half: cb + 'half',\n    b_bottle: cb + 'bottle',\n    b_snooze: cb + 'snooze',\n    b_skip: cb + 'skip'\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "id": "e954bea5-9f2e-4fc6-9971-94bc3b1429bb",
+      "name": "Build Message"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.message }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "✅ Mug 24oz",
+                    "additionalFields": {
+                      "callback_data": "={{ $('Build Message').first().json.b_full }}"
+                    }
+                  },
+                  {
+                    "text": "🌓 Half 12oz",
+                    "additionalFields": {
+                      "callback_data": "={{ $('Build Message').first().json.b_half }}"
+                    }
+                  },
+                  {
+                    "text": "🍶 Bottle 16.9oz",
+                    "additionalFields": {
+                      "callback_data": "={{ $('Build Message').first().json.b_bottle }}"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "⏰ 20 min",
+                    "additionalFields": {
+                      "callback_data": "={{ $('Build Message').first().json.b_snooze }}"
+                    }
+                  },
+                  {
+                    "text": "✖️ Skip",
+                    "additionalFields": {
+                      "callback_data": "={{ $('Build Message').first().json.b_skip }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        880,
+        0
+      ],
+      "id": "6ac9a230-d170-4c70-8d33-a7f611dd471b",
+      "name": "Send Hydration Reminder",
+      "webhookId": "f3834e6d-5927-40d7-b783-9b183fe2f8b4",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "a2afc5a3-e0d8-4220-b179-fff02111f46c",
+      "name": "Resolve Slot",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Which mug is this prompt for?\n//  - 8 AM schedule (or a manual start): mug 1 of today\n//  - snooze over: the same mug again\n//  - previous mug logged and its gap is over: the next mug\nlet plan = null;\ntry { if ($('Plan Tap').isExecuted === true) plan = $('Plan Tap').first().json; } catch (e) { plan = null; }\n\nif (plan) {\n  const slot = plan.kind === 'snooze' ? plan.slot : plan.slot + 1;\n  return [{ json: { log_date: plan.log_date, slot: slot, log_key: plan.log_date + '|' + slot, source: plan.kind === 'snooze' ? 'snooze' : 'chain' } }];\n}\n\nconst p = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit'\n}).formatToParts(new Date()).reduce(function (a, x) { a[x.type] = x.value; return a; }, {});\nconst date = p.year + '-' + p.month + '-' + p.day;\nreturn [{ json: { log_date: date, slot: 1, log_key: date + '|1', source: 'start' } }];\n"
+      }
+    },
+    {
+      "id": "7b266920-d5a5-4d2a-9120-b7d6131033c3",
+      "name": "Get Today Rows",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "hydration_log"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "log_date",
+              "condition": "eq",
+              "keyValue": "={{ $json.log_date }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "1e04701e-76b5-4ac6-b937-adde7e8f4b94",
+      "name": "Log Prompt",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "hydration_log"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "log_key",
+              "condition": "eq",
+              "keyValue": "={{ $('Build Message').first().json.log_key }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "log_key": "={{ $('Build Message').first().json.log_key }}",
+            "log_date": "={{ $('Build Message').first().json.log_date }}",
+            "slot": "={{ $('Build Message').first().json.slot }}",
+            "answer": "unanswered",
+            "oz": 0,
+            "prompt_message_id": "={{ $json.result.message_id }}",
+            "prompted_at": "={{ $now.toISO() }}",
+            "answered_at": ""
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "log_key",
+              "displayName": "log_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "log_date",
+              "displayName": "log_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "slot",
+              "displayName": "slot",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "answer",
+              "displayName": "answer",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "oz",
+              "displayName": "oz",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "prompt_message_id",
+              "displayName": "prompt_message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "prompted_at",
+              "displayName": "prompted_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "answered_at",
+              "displayName": "answered_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e3cd71f8-e49b-4aaa-bda2-559bb0f7532a",
+      "name": "Wait 30 min",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 30,
+        "unit": "minutes"
+      },
+      "webhookId": "8fd60fbb-3d62-4983-9ba8-45dfb143ad29"
+    },
+    {
+      "id": "941a9a37-257e-49e4-906d-02ff2e775c0b",
+      "name": "Check Slot Row",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "hydration_log"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "log_key",
+              "condition": "eq",
+              "keyValue": "={{ $('Build Message').first().json.log_key }}"
+            }
+          ]
+        },
+        "returnAll": false,
+        "limit": 1
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "226c433a-ad07-4e52-a91f-8cb40fc44421",
+      "name": "Still Unanswered?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "unanswered",
+              "leftValue": "={{ $json.answer === 'unanswered' && Number($json.prompt_message_id) === Number($('Send Hydration Reminder').first().json.result.message_id) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "3b302a0d-6f3b-4f0b-ba82-85b9fe07cca1",
+      "name": "Send Nudge",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1980,
+        -20
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "=💧 Mug {{ $('Build Message').first().json.slot }} is still unlogged. Tap a button on it ⬆️ The next mug only comes after you log this one.",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "reply_to_message_id": "={{ $('Send Hydration Reminder').first().json.result.message_id }}"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "webhookId": "fc3943fc-2a44-45e1-a349-9b0e3dce857c"
+    },
+    {
+      "id": "1b75aed7-6a1e-4e74-aaae-e5f25ca19ae9",
+      "name": "Telegram Taps",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        0,
+        420
+      ],
+      "parameters": {
+        "updates": [
+          "callback_query"
+        ],
+        "additionalFields": {}
+      },
+      "webhookId": "2913a8e6-8139-40d0-a7aa-a3f84a0f6cac"
+    },
+    {
+      "id": "bc26eecd-3a86-4250-a563-5ee0528533d7",
+      "name": "Parse Tap",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Owner-only button taps on hydration reminders (callback data h2o|date|slot|answer). Everything else stops here.\nconst OWNER_ID = Number('YOUR_TELEGRAM_CHAT_ID'); // only taps from this Telegram user count\nconst TZ = 'America/Los_Angeles';\nconst AMOUNTS = { full: 24, half: 12, bottle: 16.9, skip: 0, snooze: 0 };\n\nconst u = $input.first().json || {};\nconst cq = u.callback_query;\nif (!cq || !cq.from || Number(cq.from.id) !== OWNER_ID) return [];\nconst m = cq.message || {};\nif (!m.chat || Number(m.chat.id) !== OWNER_ID || !m.message_id) return [];\n\nconst parts = String(cq.data || '').split('|');\nif (parts.length !== 4 || parts[0] !== 'h2o') return [];\nconst date = parts[1];\nconst slot = Number(parts[2]);\nconst answer = parts[3];\nif (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)) return [];\nif (!(slot >= 1 && slot <= 5) || Math.floor(slot) !== slot) return [];\nif (!Object.prototype.hasOwnProperty.call(AMOUNTS, answer)) return [];\n\nconst pad = function (n) { return String(n).padStart(2, '0'); };\nfunction stamp(d) {\n  const p = new Intl.DateTimeFormat('en-US', {\n    timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit',\n    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'\n  }).formatToParts(d).reduce(function (a, x) { a[x.type] = x.value; return a; }, {});\n  const h = parseInt(p.hour, 10) % 24;\n  const wall = Date.UTC(+p.year, +p.month - 1, +p.day, h, +p.minute, +p.second);\n  const off = Math.round((wall - Math.floor(d.getTime() / 1000) * 1000) / 60000);\n  const a = Math.abs(off);\n  const clockOf = function (hh, mm) { return (hh % 12 === 0 ? 12 : hh % 12) + ':' + pad(mm) + ' ' + (hh < 12 ? 'AM' : 'PM'); };\n  return {\n    iso: p.year + '-' + p.month + '-' + p.day + 'T' + pad(h) + ':' + p.minute + ':' + p.second + (off < 0 ? '-' : '+') + pad(Math.floor(a / 60)) + ':' + pad(a % 60),\n    clock: clockOf(h, +p.minute)\n  };\n}\n\nconst now = new Date();\nconst t = stamp(now);\nconst snooze = answer === 'snooze';\nreturn [{\n  json: {\n    kind: snooze ? 'snooze' : 'log',\n    log_key: date + '|' + slot,\n    log_date: date,\n    slot: slot,\n    answer: snooze ? 'snoozed' : answer,\n    oz: AMOUNTS[answer],\n    answered_at: t.iso,\n    clock: t.clock,\n    resume_clock: stamp(new Date(now.getTime() + 20 * 60000)).clock,\n    prompt_message_id: m.message_id,\n    query_id: String(cq.id)\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "b54e5703-4ef4-45cf-b9ac-c5c77d7020d1",
+      "name": "Save Tap",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        420
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "hydration_log"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "log_key",
+              "condition": "eq",
+              "keyValue": "={{ $json.log_key }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "log_key": "={{ $json.log_key }}",
+            "log_date": "={{ $json.log_date }}",
+            "slot": "={{ $json.slot }}",
+            "answer": "={{ $json.answer }}",
+            "oz": "={{ $json.oz }}",
+            "prompt_message_id": "={{ $json.prompt_message_id }}",
+            "answered_at": "={{ $json.answered_at_store }}",
+            "next_at": "={{ $json.next_at }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "log_key",
+              "displayName": "log_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "log_date",
+              "displayName": "log_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "slot",
+              "displayName": "slot",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "answer",
+              "displayName": "answer",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "oz",
+              "displayName": "oz",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "prompt_message_id",
+              "displayName": "prompt_message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "answered_at",
+              "displayName": "answered_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "next_at",
+              "displayName": "next_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e4413db6-c929-4c62-86a6-74562e42beec",
+      "name": "Get Day Rows",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        420
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "hydration_log"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "log_date",
+              "condition": "eq",
+              "keyValue": "={{ $('Plan Tap').first().json.log_date }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "3d21a41d-1281-4866-81ac-d778fb2638a1",
+      "name": "Build Tap Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// --- shared hydration helpers (same block in Build Message and Build Tap Reply) ---\nconst GOAL_OZ = 120;\nconst MUG_OZ = 24;\nconst LAST_PROMPT_MIN = 18 * 60 + 30; // latest a mug prompt can go out, so it is drunk before the 7 PM cutoff\nconst MIN_GAP = 45;                    // never prompt sooner than 45 min after the last log\nconst DEFAULT_GAP = { 1: 120, 2: 150, 3: 180, 4: 150 }; // minutes after logging mug N, when there is room\nconst ICONS = { full: '✅', half: '🌓', bottle: '🍶', skip: '✖️', snoozed: '⏰', unanswered: '⬜' };\nconst ml = function (oz) { return Math.round((oz * 29.5735) / 5) * 5; };\nconst fmtOz = function (oz) { return (Math.round(oz * 10) / 10) + 'oz / ' + ml(oz) + 'ml'; };\nconst clockOfMin = function (m) { const h = Math.floor(m / 60), mm = m % 60; return (h % 12 === 0 ? 12 : h % 12) + ':' + String(mm).padStart(2, '0') + ' ' + (h < 12 ? 'AM' : 'PM'); };\nconst fmtGap = function (m) { const h = Math.floor(m / 60), mm = Math.round(m % 60); return h ? (h + 'h' + (mm ? ' ' + mm + 'min' : '')) : (mm + 'min'); };\n\n// Los Angeles date and minutes since midnight for an instant.\nfunction laNow(d) {\n  const p = new Intl.DateTimeFormat('en-US', {\n    timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',\n    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'\n  }).formatToParts(d || new Date()).reduce(function (a, x) { a[x.type] = x.value; return a; }, {});\n  return { date: p.year + '-' + p.month + '-' + p.day, min: (parseInt(p.hour, 10) % 24) * 60 + parseInt(p.minute, 10) };\n}\n\n// Gap before the next mug if mug `slot` is logged at minute `nowMin`, or null if no mug fits before the cutoff.\nfunction gapAfter(slot, nowMin) {\n  if (slot >= 5) return null;\n  const room = LAST_PROMPT_MIN - nowMin;\n  if (room < 15) return null;\n  const even = room / (5 - slot);\n  return Math.min(room, Math.max(MIN_GAP, Math.min(DEFAULT_GAP[slot], even)));\n}\n\n// Latest row per slot for one date. Empty items (no id) are ignored.\nfunction dayRows(items, date) {\n  const byKey = {};\n  items.forEach(function (it) {\n    const r = it.json || {};\n    if (r.id === undefined || r.id === null || r.log_date !== date) return;\n    if (!byKey[r.log_key] || Number(r.id) > Number(byKey[r.log_key].id)) byKey[r.log_key] = r;\n  });\n  return byKey;\n}\n\nfunction totalOz(byKey) {\n  return Object.keys(byKey).reduce(function (s, k) { return s + (Number(byKey[k].oz) || 0); }, 0);\n}\n\nfunction progressBlock(total, byKey, date, currentSlot) {\n  const pct = Math.round((total / GOAL_OZ) * 100);\n  const filled = Math.max(0, Math.min(10, Math.round(pct / 10)));\n  const bar = '▰'.repeat(filled) + '▱'.repeat(10 - filled);\n  const strip = [1, 2, 3, 4, 5].map(function (n) {\n    const r = byKey[date + '|' + n];\n    if (n === currentSlot && (!r || r.answer === 'unanswered' || r.answer === 'snoozed')) return '💧';\n    return r ? (ICONS[r.answer] || '⬜') : '⬜';\n  }).join(' ');\n  return '📈 Today: <b>' + fmtOz(total) + '</b> of ' + fmtOz(GOAL_OZ) + '\\n' +\n    bar + ' ' + pct + '%' + (total >= GOAL_OZ ? ' 🏆' : '') + '\\n' +\n    'Mugs: ' + strip;\n}\n\nfunction callbackBase(date, slot) { return 'h2o|' + date + '|' + slot + '|'; }\n// --- end shared helpers ---\n\n// Rewrites the tapped prompt with what was logged, the real total and when the next mug comes.\nconst tap = $('Plan Tap').first().json;\nconst date = tap.log_date;\nconst slot = Number(tap.slot);\nconst byKey = dayRows($input.all(), date);\nconst total = totalOz(byKey);\n\nconst LABELS = {\n  full: '✅ Logged: full mug, ' + fmtOz(24),\n  half: '🌓 Logged: half mug, ' + fmtOz(12),\n  bottle: '🍶 Logged: bottle, ' + fmtOz(16.9),\n  skip: '✖️ Skipped',\n  snoozed: '⏰ Snoozed. I will ask again at ' + tap.resume_clock + '.'\n};\nconst TOASTS = { full: 'Logged 24oz', half: 'Logged 12oz', bottle: 'Logged 16.9oz', skip: 'Skipped', snoozed: 'Snoozed 20 min' };\n\nconst snoozed = tap.answer === 'snoozed';\nconst head = '💧'.repeat(slot) + ' <b>Mug ' + slot + ' of 5</b>';\nconst what = LABELS[tap.answer] + (snoozed ? '' : ' · ' + tap.clock) + (tap.correction ? ' (changed)' : '');\n\nlet next = '';\nif (!snoozed) {\n  if (slot >= 5) {\n    next = total >= GOAL_OZ ? '🏁 Last mug done. Goal hit. 🏆' : '🏁 Last mug done. ' + fmtOz(GOAL_OZ - total) + ' short of the goal today.';\n  } else if (tap.next_at) {\n    next = '⏭ Mug ' + (slot + 1) + ' comes at <b>' + tap.next_clock + '</b>.';\n  } else if (tap.log_date !== laNow().date) {\n    next = '';\n  } else {\n    next = '🛑 No more mugs today: too close to the 7 PM cutoff.' + (total >= GOAL_OZ ? ' Goal hit. 🏆' : ' ' + fmtOz(GOAL_OZ - total) + ' short.');\n  }\n}\nconst footer = '';\n\nconst cb = callbackBase(date, slot);\nreturn [{\n  json: {\n    snoozed: snoozed,\n    toast: TOASTS[tap.answer] + (tap.next_clock && !snoozed && !tap.correction ? ' · next at ' + tap.next_clock : ''),\n    text: head + '\\n' + what + '\\n\\n' + progressBlock(total, byKey, date, snoozed ? slot : 0) + (next ? '\\n' + next : '') + footer,\n    b_full: cb + 'full',\n    b_half: cb + 'half',\n    b_bottle: cb + 'bottle',\n    b_skip: cb + 'skip'\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "230ad2c4-a52d-4a6e-830f-65a441dace11",
+      "name": "Answer Tap",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1540,
+        420
+      ],
+      "parameters": {
+        "resource": "callback",
+        "operation": "answerQuery",
+        "queryId": "={{ $('Parse Tap').first().json.query_id }}",
+        "additionalFields": {
+          "text": "={{ $('Build Tap Reply').first().json.toast }}"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "webhookId": "06064115-0465-4231-b515-913fcb6a720e"
+    },
+    {
+      "id": "b805f712-e94c-4b39-9e7c-b8eb1b0b939e",
+      "name": "Snoozed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1760,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "snoozed",
+              "leftValue": "={{ $('Build Tap Reply').first().json.snoozed === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "caa1bb32-bb9e-4e36-852c-1f7f9574b1c2",
+      "name": "Edit Snoozed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1980,
+        320
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "editMessageText",
+        "messageType": "message",
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "messageId": "={{ $('Parse Tap').first().json.prompt_message_id }}",
+        "text": "={{ $('Build Tap Reply').first().json.text }}",
+        "replyMarkup": "none",
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "webhookId": "23b38b69-5b34-4c31-97ab-3fd35806533b"
+    },
+    {
+      "id": "c3f22271-8969-4fc3-bcc9-03bde99cfc96",
+      "name": "Edit Logged",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1980,
+        520
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "editMessageText",
+        "messageType": "message",
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "messageId": "={{ $('Parse Tap').first().json.prompt_message_id }}",
+        "text": "={{ $('Build Tap Reply').first().json.text }}",
+        "replyMarkup": "none",
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "webhookId": "97fdb442-7c53-4767-807c-7d9fff4f9047"
+    },
+    {
+      "id": "6d367f86-f408-494b-b2f2-827ddf5fcf68",
+      "name": "Wait 20 min",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2200,
+        320
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 20,
+        "unit": "minutes"
+      },
+      "webhookId": "3dbb8fde-47a3-4520-976c-5ca3f50a99b9"
+    },
+    {
+      "id": "3d4f4089-d936-44cb-b9f9-6fdc6f819b75",
+      "name": "Sticky: how it works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -620,
+        -40
+      ],
+      "parameters": {
+        "content": "## How the day runs\nOnly **mug 1** is fixed (8 AM). Each later mug is sent only after the previous one is logged, at log time + gap.\n\n- Gap after mug 1/2/3/4: 2h / 2.5h / 3h / 2.5h, shortened to spread the remaining mugs evenly before **6:30 PM**, never under 45 min (except to fit the last one).\n- No mug is prompted after 6:30 PM, so it is drunk before the 7 PM cutoff.\n- Skip counts as logged (the chain moves on). Snooze re-asks in 20 min.\n- Untapped prompt: up to 3 nudges, none after 6:45 PM.\n- Once a mug is logged its buttons disappear; the log is final.\n\n## hydration_log\nlog_key (date|slot), log_date, slot 1-5, answer (full, half, bottle, skip, snoozed, unanswered), oz (24, 12, 16.9, 0), prompt_message_id, prompted_at, answered_at (first log), next_at (when the next mug is due). Day total = sum of oz.\n\nA Telegram bot can only send button taps to one place. Use a bot that no other active workflow listens to.",
+        "color": 5,
+        "width": 540,
+        "height": 520
+      }
+    },
+    {
+      "id": "1680d2a4-967c-44d5-8adc-56c7f2d2acc2",
+      "name": "Get Slot Row",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        420
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "hydration_log"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "log_key",
+              "condition": "eq",
+              "keyValue": "={{ $json.log_key }}"
+            }
+          ]
+        },
+        "returnAll": false,
+        "limit": 1
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "1c884e2e-baee-408f-9e90-9fbf5177096a",
+      "name": "Plan Tap",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Decides what this tap means and when the next mug is due.\n//  - first log of a mug (it was unanswered or snoozed): store the time and schedule the next mug from now\n//  - a correction (the mug was already logged): change the amount, keep the original time and schedule\n//  - snooze: re-ask in 20 min (snooze on an already logged mug is ignored)\nconst LAST_PROMPT_MIN = 18 * 60 + 30;\nconst MIN_GAP = 45;\nconst DEFAULT_GAP = { 1: 120, 2: 150, 3: 180, 4: 150 };\nconst LOGGED = ['full', 'half', 'bottle', 'skip'];\n\nconst tap = $('Parse Tap').first().json;\nconst prev = ($input.first() || {}).json || {};\nconst hasPrev = prev.id !== undefined && prev.id !== null;\nconst wasLogged = hasPrev && LOGGED.indexOf(prev.answer) !== -1;\n\nif (tap.kind === 'snooze' && wasLogged) return [];\n\nconst pad = function (n) { return String(n).padStart(2, '0'); };\nconst now = new Date();\nconst p = new Intl.DateTimeFormat('en-US', {\n  timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',\n  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'\n}).formatToParts(now).reduce(function (a, x) { a[x.type] = x.value; return a; }, {});\nconst today = p.year + '-' + p.month + '-' + p.day;\nconst nowMin = (parseInt(p.hour, 10) % 24) * 60 + parseInt(p.minute, 10);\nconst wall = Date.UTC(+p.year, +p.month - 1, +p.day, parseInt(p.hour, 10) % 24, +p.minute, +p.second);\nconst offMin = Math.round((wall - Math.floor(now.getTime() / 1000) * 1000) / 60000);\nconst offset = (offMin < 0 ? '-' : '+') + pad(Math.floor(Math.abs(offMin) / 60)) + ':' + pad(Math.abs(offMin) % 60);\n\nlet nextAt = '';\nlet schedule = false;\nif (tap.kind === 'log' && wasLogged) {\n  nextAt = prev.next_at || '';\n} else if (tap.kind === 'log' && tap.log_date === today && tap.slot < 5) {\n  const room = LAST_PROMPT_MIN - nowMin;\n  if (room >= 15) {\n    const gap = Math.min(room, Math.max(MIN_GAP, Math.min(DEFAULT_GAP[tap.slot], room / (5 - tap.slot))));\n    const m = Math.min(LAST_PROMPT_MIN, Math.ceil((nowMin + gap) / 5) * 5);\n    nextAt = today + 'T' + pad(Math.floor(m / 60)) + ':' + pad(m % 60) + ':00' + offset;\n    schedule = true;\n  }\n}\n\nconst nextClock = nextAt ? (function () {\n  const h = parseInt(nextAt.substr(11, 2), 10), mm = parseInt(nextAt.substr(14, 2), 10);\n  return (h % 12 === 0 ? 12 : h % 12) + ':' + pad(mm) + ' ' + (h < 12 ? 'AM' : 'PM');\n})() : '';\n\nreturn [{\n  json: Object.assign({}, tap, {\n    correction: tap.kind === 'log' && wasLogged,\n    answered_at_store: tap.kind === 'snooze' ? (prev.answered_at || '') : (wasLogged ? (prev.answered_at || tap.answered_at) : tap.answered_at),\n    next_at: nextAt,\n    next_clock: nextClock,\n    schedule_next: schedule\n  })\n}];\n"
+      }
+    },
+    {
+      "id": "6d0347de-5ca2-4be1-92db-f8c49b6476b8",
+      "name": "Schedule Next?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        2200,
+        520
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "schedule",
+              "leftValue": "={{ $('Plan Tap').first().json.schedule_next === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "199dc0b2-8537-414e-ad8c-7607ffb7d392",
+      "name": "Wait Until Next",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2420,
+        520
+      ],
+      "parameters": {
+        "resume": "specificTime",
+        "dateTime": "={{ $('Plan Tap').first().json.next_at }}"
+      },
+      "webhookId": "26dea471-3cc7-4ded-8f3e-167fe1ca4db5"
+    },
+    {
+      "id": "795a98fc-b8c3-437d-a2db-69ca5fc2add2",
+      "name": "Get Chain Rows",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2640,
+        520
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "hydration_log"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "log_date",
+              "condition": "eq",
+              "keyValue": "={{ $('Plan Tap').first().json.log_date }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "f1fed0ef-3f6d-40b8-bbd2-7245154b7d8f",
+      "name": "Chain Still Valid?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// After waiting for the next mug's time: send it only if this tap is still the one that logged the\n// previous mug (a later correction keeps the same time) and the next mug has not been prompted already.\nconst plan = $('Plan Tap').first().json;\nconst rows = $input.all().map(function (i) { return i.json || {}; }).filter(function (r) { return r.id !== undefined && r.id !== null; });\nconst mine = rows.filter(function (r) { return r.log_key === plan.log_key; })[0];\nconst nextKey = plan.log_date + '|' + (plan.slot + 1);\nconst already = rows.some(function (r) { return r.log_key === nextKey; });\nif (!mine || mine.answered_at !== plan.answered_at_store || mine.next_at !== plan.next_at) return [];\nif (already) return [];\nreturn [{ json: { ok: true } }];\n"
+      }
+    },
+    {
+      "id": "84092b14-a2fe-4ae9-a2b8-4a935d081300",
+      "name": "More Nudges?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        2200,
+        -20
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "more",
+              "leftValue": "={{ $runIndex < 2 && ($now.hour * 60 + $now.minute) < 1125 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "dce6568f-6f7b-457d-b0a1-2d4f80b9a0f3",
+      "name": "Wait 45 min",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2420,
+        -20
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 45,
+        "unit": "minutes"
+      },
+      "webhookId": "390dc4cc-3cfa-43f3-b207-6dca6f3be5f1"
+    }
+  ],
+  "connections": {
+    "Resolve Slot": {
+      "main": [
+        [
+          {
+            "node": "Get Today Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Today Rows": {
+      "main": [
+        [
+          {
+            "node": "Build Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Message": {
+      "main": [
+        [
+          {
+            "node": "Send Hydration Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Hydration Reminder": {
+      "main": [
+        [
+          {
+            "node": "Log Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Prompt": {
+      "main": [
+        [
+          {
+            "node": "Wait 30 min",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 30 min": {
+      "main": [
+        [
+          {
+            "node": "Check Slot Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Slot Row": {
+      "main": [
+        [
+          {
+            "node": "Still Unanswered?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still Unanswered?": {
+      "main": [
+        [
+          {
+            "node": "Send Nudge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Taps": {
+      "main": [
+        [
+          {
+            "node": "Parse Tap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Tap": {
+      "main": [
+        [
+          {
+            "node": "Get Day Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Day Rows": {
+      "main": [
+        [
+          {
+            "node": "Build Tap Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Tap Reply": {
+      "main": [
+        [
+          {
+            "node": "Answer Tap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer Tap": {
+      "main": [
+        [
+          {
+            "node": "Snoozed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Snoozed?": {
+      "main": [
+        [
+          {
+            "node": "Edit Snoozed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Edit Logged",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Snoozed": {
+      "main": [
+        [
+          {
+            "node": "Wait 20 min",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 20 min": {
+      "main": [
+        [
+          {
+            "node": "Resolve Slot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Day Start 8 AM": {
+      "main": [
+        [
+          {
+            "node": "Resolve Slot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Tap": {
+      "main": [
+        [
+          {
+            "node": "Get Slot Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Slot Row": {
+      "main": [
+        [
+          {
+            "node": "Plan Tap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan Tap": {
+      "main": [
+        [
+          {
+            "node": "Save Tap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Logged": {
+      "main": [
+        [
+          {
+            "node": "Schedule Next?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Next?": {
+      "main": [
+        [
+          {
+            "node": "Wait Until Next",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Until Next": {
+      "main": [
+        [
+          {
+            "node": "Get Chain Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Chain Rows": {
+      "main": [
+        [
+          {
+            "node": "Chain Still Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chain Still Valid?": {
+      "main": [
+        [
+          {
+            "node": "Resolve Slot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Nudge": {
+      "main": [
+        [
+          {
+            "node": "More Nudges?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "More Nudges?": {
+      "main": [
+        [
+          {
+            "node": "Wait 45 min",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 45 min": {
+      "main": [
+        [
+          {
+            "node": "Check Slot Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Los_Angeles"
+  },
+  "nodeGroups": [
+    {
+      "id": "c427c644-05c8-40c0-8b02-a97739535c41",
+      "name": "Build prompt",
+      "nodeNames": [
+        "Resolve Slot",
+        "Get Today Rows",
+        "Build Message"
+      ],
+      "description": "Mug 1 at 8 AM, the same mug after a snooze, or the next mug once its time comes. Real total, pace, buttons."
+    },
+    {
+      "id": "62afd7bb-1bcc-49df-946d-89fa166f4f73",
+      "name": "Send and log",
+      "nodeNames": [
+        "Send Hydration Reminder",
+        "Log Prompt"
+      ],
+      "description": "Sends the prompt with 5 buttons and upserts an unanswered row for this mug."
+    },
+    {
+      "id": "596cc0ab-309e-4917-8f91-da8be59103cc",
+      "name": "Nudge if untapped",
+      "nodeNames": [
+        "Wait 30 min",
+        "Check Slot Row",
+        "Still Unanswered?",
+        "Send Nudge",
+        "More Nudges?",
+        "Wait 45 min"
+      ],
+      "description": "Up to 3 replies (30 min, then every 45 min, none after 6:45 PM) while this prompt stays untapped."
+    },
+    {
+      "id": "a40ed6ec-89bc-43fa-b39f-6f1189262dee",
+      "name": "Read the tap",
+      "nodeNames": [
+        "Parse Tap",
+        "Get Slot Row",
+        "Plan Tap",
+        "Save Tap",
+        "Get Day Rows",
+        "Build Tap Reply"
+      ],
+      "description": "Owner-only h2o| taps. First log schedules the next mug from now; a correction keeps the time."
+    },
+    {
+      "id": "be3776b1-e1a5-404d-9ec3-7e52bb6c6fcd",
+      "name": "Next mug",
+      "nodeNames": [
+        "Edit Logged",
+        "Schedule Next?",
+        "Wait Until Next",
+        "Get Chain Rows",
+        "Chain Still Valid?"
+      ],
+      "description": "Rewrites the prompt; on a first log waits until next_at, checks the chain, then builds the next mug."
+    },
+    {
+      "id": "f95bb9e2-37c1-4879-b870-f0a8bef63cc4",
+      "name": "Reply to the tap",
+      "nodeNames": [
+        "Answer Tap",
+        "Snoozed?"
+      ],
+      "description": "Answers the tap with a toast, then splits snooze from log."
+    },
+    {
+      "id": "1fbe04bb-f0d5-4854-8775-84a26afa7226",
+      "name": "Snooze",
+      "nodeNames": [
+        "Edit Snoozed",
+        "Wait 20 min"
+      ],
+      "description": "Drops the buttons, waits 20 min, then re-asks the same mug."
+    }
+  ],
+  "pinData": {},
+  "meta": {},
+  "tags": []
+}
