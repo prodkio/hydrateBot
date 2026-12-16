@@ -1,4 +1,4 @@
-// Code node "Resolve Slot" in workflow/hydrateBot.json (exported copy, edit the node in n8n).
+// Code node "Resolve Slot" in workflow/hydroBot.json (exported copy, edit the node in n8n).
 
 // Which mug is this prompt for?
 //  - 8 AM schedule (or a manual start): mug 1 of today

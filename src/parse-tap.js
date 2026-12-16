@@ -1,4 +1,4 @@
-// Code node "Parse Tap" in workflow/hydrateBot.json (exported copy, edit the node in n8n).
+// Code node "Parse Tap" in workflow/hydroBot.json (exported copy, edit the node in n8n).
 
 // Owner-only button taps on hydration reminders (callback data h2o|date|slot|answer). Everything else stops here.
 const OWNER_ID = Number('YOUR_TELEGRAM_CHAT_ID'); // only taps from this Telegram user count

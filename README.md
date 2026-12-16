@@ -1,4 +1,4 @@
-# hydrateBot 💧
+# hydroBot 💧
 
 A Telegram bot that gets you to drink your water, built as one [n8n](https://n8n.io) workflow.
 
@@ -56,7 +56,7 @@ Mugs: ✅ ✅ ⬜ ⬜ ⬜
 
 ### 1. Make a Telegram bot
 
-1. In Telegram, message [@BotFather](https://t.me/BotFather) and send `/newbot`. Pick a name, for example `hydrateBot`. Copy the **bot token** it gives you.
+1. In Telegram, message [@BotFather](https://t.me/BotFather) and send `/newbot`. Pick a name, for example `hydroBot`. Copy the **bot token** it gives you.
 2. Message [@userinfobot](https://t.me/userinfobot). It replies with your numeric **user id**, which is your chat id.
 3. Open your new bot and press **Start**. A bot can't message you until you've messaged it first.
 
@@ -92,16 +92,16 @@ For example:
 ./configure.sh 123456789 Europe/Berlin
 ```
 
-This writes `workflow/hydrateBot.configured.json`. The timezone is optional and defaults to `America/Los_Angeles`. Use an [IANA name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones).
+This writes `workflow/hydroBot.configured.json`. The timezone is optional and defaults to `America/Los_Angeles`. Use an [IANA name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones).
 
-You can also skip the script and do it by hand. In `workflow/hydrateBot.json`:
+You can also skip the script and do it by hand. In `workflow/hydroBot.json`:
 
 - replace `YOUR_TELEGRAM_CHAT_ID` (5 places) with your chat id;
 - replace `America/Los_Angeles` (6 places) with your timezone.
 
 ### 4. Import and connect
 
-1. In n8n, go to **Workflows → Import from File** and choose `workflow/hydrateBot.configured.json`.
+1. In n8n, go to **Workflows → Import from File** and choose `workflow/hydroBot.configured.json`.
 2. Create a **Telegram** credential with your bot token, then select it on the 6 Telegram nodes:
    - Send Hydration Reminder
    - Send Nudge

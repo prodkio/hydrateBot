@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fills in your own values and writes workflow/hydrateBot.configured.json, ready to import into n8n.
+# Fills in your own values and writes workflow/hydroBot.configured.json, ready to import into n8n.
 # Usage: ./configure.sh <telegram_chat_id> [timezone]
 #   telegram_chat_id  your numeric Telegram user id (ask @userinfobot)
 #   timezone          IANA name, e.g. Europe/Berlin (default America/Los_Angeles)
@@ -16,5 +16,5 @@ case "$TZ_NAME" in *[!A-Za-z0-9_/+-]*) echo "timezone looks wrong: $TZ_NAME" >&2
 DIR=$(cd "$(dirname "$0")" && pwd)
 sed -e "s|YOUR_TELEGRAM_CHAT_ID|$CHAT_ID|g" \
     -e "s|America/Los_Angeles|$TZ_NAME|g" \
-    "$DIR/workflow/hydrateBot.json" > "$DIR/workflow/hydrateBot.configured.json"
-echo "Wrote workflow/hydrateBot.configured.json. Import that file into n8n."
+    "$DIR/workflow/hydroBot.json" > "$DIR/workflow/hydroBot.configured.json"
+echo "Wrote workflow/hydroBot.configured.json. Import that file into n8n."

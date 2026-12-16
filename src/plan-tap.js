@@ -1,4 +1,4 @@
-// Code node "Plan Tap" in workflow/hydrateBot.json (exported copy, edit the node in n8n).
+// Code node "Plan Tap" in workflow/hydroBot.json (exported copy, edit the node in n8n).
 
 // Decides what this tap means and when the next mug is due.
 //  - first log of a mug (it was unanswered or snoozed): store the time and schedule the next mug from now

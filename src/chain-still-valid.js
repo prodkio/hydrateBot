@@ -1,4 +1,4 @@
-// Code node "Chain Still Valid?" in workflow/hydrateBot.json (exported copy, edit the node in n8n).
+// Code node "Chain Still Valid?" in workflow/hydroBot.json (exported copy, edit the node in n8n).
 
 // After waiting for the next mug's time: send it only if this tap is still the one that logged the
 // previous mug (a later correction keeps the same time) and the next mug has not been prompted already.

@@ -1,4 +1,4 @@
-// Code node "Build Tap Reply" in workflow/hydrateBot.json (exported copy, edit the node in n8n).
+// Code node "Build Tap Reply" in workflow/hydroBot.json (exported copy, edit the node in n8n).
 
 // --- shared hydration helpers (same block in Build Message and Build Tap Reply) ---
 const GOAL_OZ = 120;
